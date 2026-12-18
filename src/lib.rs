@@ -405,7 +405,7 @@ fn drive(ctx: &mut SystemContext<'_>) {
         // that ask, and turns toward its movement otherwise.
         // Read first and write only a change: a write marks the transform
         // moved, and the physics step would take the body's position from it.
-        let current = world.get::<Transform>(step.owner).map(|t| t.rotation);
+        let current = world.get::<Transform>(step.owner).map(|t| t.load().rotation);
         if let Some(current) = current {
             let [mut pitch, mut yaw, mut roll] = current;
             let [follow_pitch, follow_yaw, follow_roll] = step.pitch_yaw_roll_follow;
@@ -422,7 +422,7 @@ fn drive(ctx: &mut SystemContext<'_>) {
             }
             if [pitch, yaw, roll] != current {
                 if let Some(mut transform) = world.get_mut::<Transform>(step.owner) {
-                    transform.rotation = [pitch, yaw, roll];
+                    transform.get_mut().rotation = [pitch, yaw, roll];
                 }
             }
         }
