@@ -51,6 +51,7 @@ const CAMERA: &str = "CameraComponent";
 /// A character: what moves it, as the player or a script asks.
 #[engine_class(category = "Gameplay", clone, debug, serialize, deserialize)]
 #[category("Character", category_color = "#F4A261")]
+#[category("Crouch", category_color = "#C0A060")]
 #[category("Control Rotation", category_color = "#40C080")]
 #[category("Rotation", category_color = "#5AA0E0")]
 #[serde(default)]
@@ -67,13 +68,27 @@ pub struct CharacterComponent {
     #[property(category = "Character")]
     pub move_input: [f32; 2],
     /// Jump on the next frame the controller is grounded; cleared when it
-    /// does.
+    /// does. A crouched character does not jump: the ask is dropped.
     #[property(category = "Character")]
     pub jump: bool,
     /// A direction to walk in the world (not the character's own), added by
     /// `add_movement_input` and cleared once the movement system has used it.
     #[property(category = "Character")]
     pub world_input: [f32; 3],
+    /// Crouch while this is set. Once it is cleared the character stands up
+    /// where there is room for it, and stays crouched until there is.
+    #[property(category = "Crouch")]
+    pub crouch: bool,
+    /// The controller's height while crouched, metres.
+    #[property(min = 0.0, max = 100.0, step = 0.01, category = "Crouch")]
+    pub crouch_height: f32,
+    /// Walking speed while crouched, metres per second, at full input;
+    /// `walk_speed` (and what a sprint makes of it) applies again standing.
+    #[property(min = 0.0, max = 100.0, step = 0.1, category = "Crouch")]
+    pub crouch_speed: f32,
+    /// What crouching changed, to undo it. Not saved.
+    #[serde(skip)]
+    pub crouched: Crouched,
 
     /// The controller's view direction: yaw in degrees (counter-clockwise seen
     /// from above, as an object's rotation about Y), driven by the look input
@@ -138,6 +153,10 @@ impl Default for CharacterComponent {
             move_input: [0.0, 0.0],
             jump: false,
             world_input: [0.0; 3],
+            crouch: false,
+            crouch_height: 1.2,
+            crouch_speed: 2.0,
+            crouched: Crouched::default(),
             control_yaw: 0.0,
             control_pitch: 0.0,
             control_roll: 0.0,
@@ -154,6 +173,19 @@ impl Default for CharacterComponent {
         }
     }
 }
+
+/// What a crouch took from the character's controller and camera.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Crouched {
+    /// The controller's height standing, while the character is crouched (or
+    /// is still too low to stand).
+    pub standing_height: Option<f32>,
+    /// How far the camera's eye has been lowered, metres.
+    pub eye_drop: f32,
+}
+
+/// How fast the eye follows the capsule down and up, metres per second.
+const EYE_SPEED: f32 = 4.0;
 
 /// A `World` class; [`build`] registers it.
 #[world_component]
@@ -350,8 +382,12 @@ fn character_of(
 struct Step {
     owner: pulsar_scenedb::Entity,
     instance: pulsar_scenedb::Entity,
-    velocity: [f32; 3],
     jump: Option<f32>,
+    crouch: bool,
+    crouch_height: f32,
+    crouch_speed: f32,
+    walk_speed: f32,
+    crouched: Crouched,
     /// The ground direction walked this frame (unit or shorter).
     direction: [f32; 3],
     control: [f32; 3],
@@ -362,7 +398,8 @@ struct Step {
 
 /// [`MOVE`]: every enabled character sets its controller's desired velocity
 /// from `move_input` (in the owner's facing plane, `walk_speed` at full
-/// input) and starts a jump when asked and grounded.
+/// input, `crouch_speed` crouched), crouches or stands it, and starts a jump
+/// when asked and grounded.
 fn drive(ctx: &mut SystemContext<'_>) {
     let world = &mut *ctx.world;
     let steps: Vec<Step> = world
@@ -381,12 +418,12 @@ fn drive(ctx: &mut SystemContext<'_>) {
             Step {
                 owner: link.entity(),
                 instance,
-                velocity: [
-                    direction[0] * character.walk_speed,
-                    0.0,
-                    direction[2] * character.walk_speed,
-                ],
                 jump: character.jump.then_some(character.jump_speed),
+                crouch: character.crouch,
+                crouch_height: character.crouch_height,
+                crouch_speed: character.crouch_speed,
+                walk_speed: character.walk_speed,
+                crouched: character.crouched,
                 direction,
                 control: [character.control_pitch, character.control_yaw, character.control_roll],
                 pitch_yaw_roll_follow: [
@@ -470,8 +507,14 @@ fn drive(ctx: &mut SystemContext<'_>) {
                 tracing::warn!("character: {CONTROLLER}.{property}: {error}");
             }
         };
-        set(world, "desired_velocity", serde_json::json!(step.velocity));
-        if let Some(speed) = step.jump {
+        let crouched = crouch(world, &step, controller, seconds);
+        let speed = if crouched { step.crouch_speed } else { step.walk_speed };
+        set(world, "desired_velocity", serde_json::json!(step.direction.map(|axis| axis * speed)));
+        if crouched && step.jump.is_some() {
+            if let Some(mut character) = world.get_mut::<CharacterComponent>(step.instance) {
+                character.jump = false;
+            }
+        } else if let Some(speed) = step.jump {
             let grounded = pulsar_world_registry::get_component_property(
                 world, step.owner, CONTROLLER, controller, "grounded",
             )
@@ -486,6 +529,84 @@ fn drive(ctx: &mut SystemContext<'_>) {
             }
         }
     }
+}
+
+/// Crouches or stands the character of `step` and lowers or raises its eye with
+/// it; answers whether it is crouched. The controller's `height` is what is asked
+/// of it and `capsule_height` what it has: it grows back only where there is room,
+/// so a character that let go under a ceiling is crouched until it is out.
+fn crouch(world: &mut pulsar_scenedb::World, step: &Step, controller: u32, seconds: f32) -> bool {
+    let mut state = step.crouched;
+    if !step.crouch && state == Crouched::default() {
+        return false;
+    }
+    let number = |world: &pulsar_scenedb::World, property: &str| {
+        pulsar_world_registry::get_component_property(world, step.owner, CONTROLLER, controller, property)
+            .ok()
+            .and_then(|value| value.as_f64())
+            .map(|value| value as f32)
+    };
+    let (Some(height), Some(now)) = (number(world, "height"), number(world, "capsule_height")) else {
+        return false;
+    };
+    let mut ask = |world: &mut pulsar_scenedb::World, wanted: f32| {
+        if wanted != height {
+            if let Err(error) = pulsar_world_registry::set_component_property(
+                world, step.owner, CONTROLLER, controller, "height", serde_json::json!(wanted),
+            ) {
+                tracing::warn!("character: {CONTROLLER}.height: {error}");
+            }
+        }
+    };
+    if step.crouch {
+        let standing = *state.standing_height.get_or_insert(height);
+        // Never taller than it stands.
+        ask(world, step.crouch_height.min(standing));
+    } else if let Some(standing) = state.standing_height {
+        ask(world, standing);
+        if now >= standing {
+            state.standing_height = None;
+        }
+    }
+    // The eye keeps its distance to the capsule's top. It arrives at once when
+    // it has less to go than a frame's worth.
+    let drop = state.standing_height.map_or(0.0, |standing| (standing - now).max(0.0));
+    let travel = (drop - state.eye_drop).clamp(-EYE_SPEED * seconds, EYE_SPEED * seconds);
+    if travel != 0.0 {
+        if lower_eye(world, step.owner, travel) {
+            // The last step lands on the value, so the eye ends where it began.
+            state.eye_drop = if (drop - state.eye_drop).abs() <= EYE_SPEED * seconds {
+                drop
+            } else {
+                state.eye_drop + travel
+            };
+        } else {
+            state.eye_drop = drop;
+        }
+    }
+    if state != step.crouched {
+        if let Some(mut character) = world.get_mut::<CharacterComponent>(step.instance) {
+            character.crouched = state;
+        }
+    }
+    state.standing_height.is_some()
+}
+
+/// Lowers the eye of the owner's camera by `metres`; `false` without a camera.
+fn lower_eye(world: &mut pulsar_scenedb::World, owner: pulsar_scenedb::Entity, metres: f32) -> bool {
+    let Some(camera) = class_index(world, owner, CAMERA) else {
+        return false;
+    };
+    let offset = pulsar_world_registry::get_component_property(world, owner, CAMERA, camera, "eye_offset")
+        .ok()
+        .and_then(|value| serde_json::from_value::<[f32; 3]>(value).ok());
+    let Some([x, y, z]) = offset else {
+        return false;
+    };
+    pulsar_world_registry::set_component_property(
+        world, owner, CAMERA, camera, "eye_offset", serde_json::json!([x, y - metres, z]),
+    )
+    .is_ok()
 }
 
 /// The index, among the owner's instances of the controller class, of the
