@@ -549,7 +549,7 @@ fn crouch(world: &mut pulsar_scenedb::World, step: &Step, controller: u32, secon
     let (Some(height), Some(now)) = (number(world, "height"), number(world, "capsule_height")) else {
         return false;
     };
-    let mut ask = |world: &mut pulsar_scenedb::World, wanted: f32| {
+    let ask = |world: &mut pulsar_scenedb::World, wanted: f32| {
         if wanted != height {
             if let Err(error) = pulsar_world_registry::set_component_property(
                 world, step.owner, CONTROLLER, controller, "height", serde_json::json!(wanted),
