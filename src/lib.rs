@@ -270,7 +270,13 @@ impl CharacterComponent {
 
     /// The view pitch limits, degrees, finite, inside +-89 and ordered.
     pub fn pitch_limits(&self) -> (f32, f32) {
-        let clean = |v: f32, fallback: f32| if v.is_finite() { v.clamp(-89.0, 89.0) } else { fallback };
+        let clean = |v: f32, fallback: f32| {
+            if v.is_finite() {
+                v.clamp(-89.0, 89.0)
+            } else {
+                fallback
+            }
+        };
         let low = clean(self.view_pitch_min, -80.0);
         let high = clean(self.view_pitch_max, 80.0);
         (low.min(high), high.max(low))
@@ -280,7 +286,11 @@ impl CharacterComponent {
 /// Degrees in (-180, 180].
 pub fn wrap_degrees(degrees: f32) -> f32 {
     let wrapped = (degrees + 180.0).rem_euclid(360.0) - 180.0;
-    if wrapped == -180.0 { 180.0 } else { wrapped }
+    if wrapped == -180.0 {
+        180.0
+    } else {
+        wrapped
+    }
 }
 
 /// The ground-plane direction of `input` (x right, y forward) for a view whose
@@ -352,7 +362,10 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
 }
 
 /// The look action of `pawn`'s character, once a graph drives its control rotation with it.
-fn driven_look_action(world: &pulsar_scenedb::World, pawn: pulsar_scenedb::Entity) -> Option<String> {
+fn driven_look_action(
+    world: &pulsar_scenedb::World,
+    pawn: pulsar_scenedb::Entity,
+) -> Option<String> {
     let character = character_of(world, pawn)?;
     (character.look_driven && !character.look_action.is_empty())
         .then(|| character.look_action.clone())
@@ -425,7 +438,11 @@ fn drive(ctx: &mut SystemContext<'_>) {
                 walk_speed: character.walk_speed,
                 crouched: character.crouched,
                 direction,
-                control: [character.control_pitch, character.control_yaw, character.control_roll],
+                control: [
+                    character.control_pitch,
+                    character.control_yaw,
+                    character.control_roll,
+                ],
                 pitch_yaw_roll_follow: [
                     character.use_controller_rotation_pitch,
                     character.use_controller_rotation_yaw,
@@ -442,7 +459,9 @@ fn drive(ctx: &mut SystemContext<'_>) {
         // that ask, and turns toward its movement otherwise.
         // Read first and write only a change: a write marks the transform
         // moved, and the physics step would take the body's position from it.
-        let current = world.get::<Transform>(step.owner).map(|t| t.load().rotation);
+        let current = world
+            .get::<Transform>(step.owner)
+            .map(|t| t.load().rotation);
         if let Some(current) = current {
             let [mut pitch, mut yaw, mut roll] = current;
             let [follow_pitch, follow_yaw, follow_roll] = step.pitch_yaw_roll_follow;
@@ -508,8 +527,16 @@ fn drive(ctx: &mut SystemContext<'_>) {
             }
         };
         let crouched = crouch(world, &step, controller, seconds);
-        let speed = if crouched { step.crouch_speed } else { step.walk_speed };
-        set(world, "desired_velocity", serde_json::json!(step.direction.map(|axis| axis * speed)));
+        let speed = if crouched {
+            step.crouch_speed
+        } else {
+            step.walk_speed
+        };
+        set(
+            world,
+            "desired_velocity",
+            serde_json::json!(step.direction.map(|axis| axis * speed)),
+        );
         if crouched && step.jump.is_some() {
             if let Some(mut character) = world.get_mut::<CharacterComponent>(step.instance) {
                 character.jump = false;
@@ -541,18 +568,26 @@ fn crouch(world: &mut pulsar_scenedb::World, step: &Step, controller: u32, secon
         return false;
     }
     let number = |world: &pulsar_scenedb::World, property: &str| {
-        pulsar_world_registry::get_component_property(world, step.owner, CONTROLLER, controller, property)
-            .ok()
-            .and_then(|value| value.as_f64())
-            .map(|value| value as f32)
+        pulsar_world_registry::get_component_property(
+            world, step.owner, CONTROLLER, controller, property,
+        )
+        .ok()
+        .and_then(|value| value.as_f64())
+        .map(|value| value as f32)
     };
-    let (Some(height), Some(now)) = (number(world, "height"), number(world, "capsule_height")) else {
+    let (Some(height), Some(now)) = (number(world, "height"), number(world, "capsule_height"))
+    else {
         return false;
     };
     let ask = |world: &mut pulsar_scenedb::World, wanted: f32| {
         if wanted != height {
             if let Err(error) = pulsar_world_registry::set_component_property(
-                world, step.owner, CONTROLLER, controller, "height", serde_json::json!(wanted),
+                world,
+                step.owner,
+                CONTROLLER,
+                controller,
+                "height",
+                serde_json::json!(wanted),
             ) {
                 tracing::warn!("character: {CONTROLLER}.height: {error}");
             }
@@ -570,7 +605,9 @@ fn crouch(world: &mut pulsar_scenedb::World, step: &Step, controller: u32, secon
     }
     // The eye keeps its distance to the capsule's top. It arrives at once when
     // it has less to go than a frame's worth.
-    let drop = state.standing_height.map_or(0.0, |standing| (standing - now).max(0.0));
+    let drop = state
+        .standing_height
+        .map_or(0.0, |standing| (standing - now).max(0.0));
     let travel = (drop - state.eye_drop).clamp(-EYE_SPEED * seconds, EYE_SPEED * seconds);
     if travel != 0.0 {
         if lower_eye(world, step.owner, travel) {
@@ -593,18 +630,28 @@ fn crouch(world: &mut pulsar_scenedb::World, step: &Step, controller: u32, secon
 }
 
 /// Lowers the eye of the owner's camera by `metres`; `false` without a camera.
-fn lower_eye(world: &mut pulsar_scenedb::World, owner: pulsar_scenedb::Entity, metres: f32) -> bool {
+fn lower_eye(
+    world: &mut pulsar_scenedb::World,
+    owner: pulsar_scenedb::Entity,
+    metres: f32,
+) -> bool {
     let Some(camera) = class_index(world, owner, CAMERA) else {
         return false;
     };
-    let offset = pulsar_world_registry::get_component_property(world, owner, CAMERA, camera, "eye_offset")
-        .ok()
-        .and_then(|value| serde_json::from_value::<[f32; 3]>(value).ok());
+    let offset =
+        pulsar_world_registry::get_component_property(world, owner, CAMERA, camera, "eye_offset")
+            .ok()
+            .and_then(|value| serde_json::from_value::<[f32; 3]>(value).ok());
     let Some([x, y, z]) = offset else {
         return false;
     };
     pulsar_world_registry::set_component_property(
-        world, owner, CAMERA, camera, "eye_offset", serde_json::json!([x, y - metres, z]),
+        world,
+        owner,
+        CAMERA,
+        camera,
+        "eye_offset",
+        serde_json::json!([x, y - metres, z]),
     )
     .is_ok()
 }
@@ -750,10 +797,16 @@ mod tests {
         let mut character = CharacterComponent::default();
         assert!(!character.look_driven, "nothing drove the view yet");
         character.add_control_yaw(5.0);
-        assert!(!character.look_driven, "the control methods alone do not say how a look maps");
+        assert!(
+            !character.look_driven,
+            "the control methods alone do not say how a look maps"
+        );
         character.add_look(1.0, 0.0);
         assert!(character.look_driven);
-        assert_eq!(character.control_yaw, 4.0, "a unit turns the view by the rate: -1 degree, plus 5");
+        assert_eq!(
+            character.control_yaw, 4.0,
+            "a unit turns the view by the rate: -1 degree, plus 5"
+        );
     }
 
     #[test]
@@ -777,7 +830,10 @@ mod tests {
     fn facing_a_direction_is_the_yaw_that_walks_it() {
         for yaw in [-170.0_f32, -90.0, -10.0, 0.0, 45.0, 135.0] {
             let walked = movement_direction(yaw, [0.0, 1.0]);
-            assert!(wrap_degrees(yaw_facing(walked) - yaw).abs() < 1e-3, "yaw {yaw}");
+            assert!(
+                wrap_degrees(yaw_facing(walked) - yaw).abs() < 1e-3,
+                "yaw {yaw}"
+            );
         }
     }
 
@@ -785,8 +841,16 @@ mod tests {
     fn turning_toward_goes_the_short_way_at_the_rate() {
         assert_eq!(turn_toward(0.0, 90.0, 10.0), 10.0);
         assert_eq!(turn_toward(0.0, -90.0, 10.0), -10.0);
-        assert_eq!(turn_toward(170.0, -170.0, 10.0), 180.0, "across the seam, 20 degrees apart");
-        assert_eq!(turn_toward(0.0, 5.0, 10.0), 5.0, "arrives without overshooting");
+        assert_eq!(
+            turn_toward(170.0, -170.0, 10.0),
+            180.0,
+            "across the seam, 20 degrees apart"
+        );
+        assert_eq!(
+            turn_toward(0.0, 5.0, 10.0),
+            5.0,
+            "arrives without overshooting"
+        );
         assert_eq!(wrap_degrees(190.0), -170.0);
         assert_eq!(wrap_degrees(-180.0), 180.0);
     }
