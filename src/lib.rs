@@ -14,7 +14,8 @@
 //! Each frame its system [`MOVE`] turns the character's `move_input` and
 //! `jump` into the controller's desired velocity and vertical speed: after
 //! the player's input is read (`pulsar.input.devices`), before physics steps
-//! (`pulsar.physics.step`).
+//! (`pulsar.physics.step`). A character gets to its speed at `acceleration`,
+//! and tells an animation that asks (`motion::Course`) where it goes.
 //!
 //! With the plugin disabled, a level holding characters loads them as
 //! unresolved components with their data kept; the members stay their own
@@ -26,6 +27,8 @@ use engine_backend::scene::game_hooks::{ControlRotationRegistration, ViewTurn};
 use engine_backend::scene::{ClassSpec, ComponentsBuilder, Transform};
 use engine_class_derive::{engine_class, world_component};
 use pulsar_world_registry::pulsar_scene_model::attachments::{self, ComponentOwner};
+use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
+use pulsar_world_registry::pulsar_scene_model::motion::Course;
 use pulsar_world_registry::systems::COMPONENTS;
 use pulsar_world_registry::{Presentation, System, SystemContext};
 
@@ -59,6 +62,14 @@ pub struct CharacterComponent {
     /// Walking speed, metres per second, at full input.
     #[property(min = 0.0, max = 100.0, step = 0.1, category = "Character")]
     pub walk_speed: f32,
+    /// How fast it gets to that speed, to a stop and to another direction,
+    /// metres per second squared.
+    #[property(min = 0.1, max = 1000.0, step = 0.5, category = "Character")]
+    pub acceleration: f32,
+    /// Its speed over the ground as it was last asked to walk, x and z. Not
+    /// saved.
+    #[serde(skip)]
+    pub velocity: [f32; 2],
     /// Upward speed a jump starts with, metres per second.
     #[property(min = 0.0, max = 100.0, step = 0.1, category = "Character")]
     pub jump_speed: f32,
@@ -149,6 +160,8 @@ impl Default for CharacterComponent {
     fn default() -> Self {
         Self {
             walk_speed: 4.0,
+            acceleration: 20.0,
+            velocity: [0.0; 2],
             jump_speed: 5.0,
             move_input: [0.0, 0.0],
             jump: false,
@@ -183,6 +196,9 @@ pub struct Crouched {
     /// How far the camera's eye has been lowered, metres.
     pub eye_drop: f32,
 }
+
+/// How far ahead the end of its way is told, seconds: it does not stop before.
+const FAR: f64 = 10.0;
 
 /// How fast the eye follows the capsule down and up, metres per second.
 const EYE_SPEED: f32 = 4.0;
@@ -327,6 +343,17 @@ pub fn turn_toward(current: f32, target: f32, max_step: f32) -> f32 {
     }
 }
 
+/// `current` brought toward `target` by at most `max_step`.
+pub fn speed_toward(current: [f32; 2], target: [f32; 2], max_step: f32) -> [f32; 2] {
+    let left = [target[0] - current[0], target[1] - current[1]];
+    let length = left[0].hypot(left[1]);
+    if length <= max_step {
+        return target;
+    }
+    let part = max_step / length;
+    [current[0] + left[0] * part, current[1] + left[1] * part]
+}
+
 /// The character's movement system.
 pub const MOVE: System = System::new("pulsar.character.move", drive)
     .after(&["pulsar.input.devices", COMPONENTS])
@@ -400,6 +427,8 @@ struct Step {
     crouch_height: f32,
     crouch_speed: f32,
     walk_speed: f32,
+    acceleration: f32,
+    velocity: [f32; 2],
     crouched: Crouched,
     /// The ground direction walked this frame (unit or shorter).
     direction: [f32; 3],
@@ -436,6 +465,8 @@ fn drive(ctx: &mut SystemContext<'_>) {
                 crouch_height: character.crouch_height,
                 crouch_speed: character.crouch_speed,
                 walk_speed: character.walk_speed,
+                acceleration: character.acceleration.max(0.1),
+                velocity: character.velocity,
                 crouched: character.crouched,
                 direction,
                 control: [
@@ -532,11 +563,19 @@ fn drive(ctx: &mut SystemContext<'_>) {
         } else {
             step.walk_speed
         };
+        let [x, _, z] = step.direction.map(|axis| axis * speed);
+        let velocity = speed_toward(step.velocity, [x, z], step.acceleration * seconds);
+        if velocity != step.velocity {
+            if let Some(mut character) = world.get_mut::<CharacterComponent>(step.instance) {
+                character.velocity = velocity;
+            }
+        }
         set(
             world,
             "desired_velocity",
-            serde_json::json!(step.direction.map(|axis| axis * speed)),
+            serde_json::json!([velocity[0], 0.0, velocity[1]]),
         );
+        say_course(world, &step, speed);
         if crouched && step.jump.is_some() {
             if let Some(mut character) = world.get_mut::<CharacterComponent>(step.instance) {
                 character.jump = false;
@@ -555,6 +594,30 @@ fn drive(ctx: &mut SystemContext<'_>) {
                 }
             }
         }
+    }
+}
+
+/// Tells whoever wants to know (its animation) where the character goes: on in
+/// the direction it is asked to walk, for as long as it is.
+fn say_course(world: &mut pulsar_scenedb::World, step: &Step, speed: f32) {
+    if world.get::<Course>(step.owner).is_none() {
+        return;
+    }
+    let Some(at) = world_transform_of(world, step.owner) else {
+        return;
+    };
+    let [x, _, z] = step.direction.map(|axis| f64::from(axis * speed) * FAR);
+    let [from_x, from_y, from_z] = at.position;
+    let walks = (x != 0.0 || z != 0.0).then(|| [from_x + x, from_y, from_z + z].into());
+    let forward = |yaw: f32| movement_direction(yaw, [0.0, 1.0]).into();
+    let faces = if step.pitch_yaw_roll_follow[1] {
+        Some(forward(step.control[1]))
+    } else {
+        (!step.orient).then(|| forward(at.rotation[1]))
+    };
+    if let Some(mut course) = world.get_mut::<Course>(step.owner) {
+        let speed = speed * step.direction[0].hypot(step.direction[2]);
+        course.say(walks, speed, step.acceleration, faces);
     }
 }
 
@@ -764,6 +827,17 @@ mod tests {
             );
             assert_eq!(character.control_pitch, late_pitch, "{look:?}");
         }
+    }
+
+    #[test]
+    fn speed_comes_and_goes_a_step_at_a_time_and_arrives() {
+        let mut speed = [0.0, 0.0];
+        for _ in 0..3 {
+            speed = speed_toward(speed, [3.0, 4.0], 2.0);
+        }
+        assert_eq!(speed, [3.0, 4.0]);
+        let [x, z] = speed_toward(speed, [0.0, 0.0], 2.0);
+        near([x, 0.0, z], [1.8, 0.0, 2.4]);
     }
 
     /// Splitting a motion between two frames and a tick changes nothing: the
