@@ -681,6 +681,9 @@ fn controller_index(world: &pulsar_scenedb::World, owner: pulsar_scenedb::Entity
 }
 
 #[cfg(feature = "editor")]
+rust_i18n::i18n!("locales", fallback = "en");
+
+#[cfg(feature = "editor")]
 mod editor {
     use ui_level_editor::commands::{CommandResult, TypedComponent};
     use ui_level_editor::extend::{add_object, CreateEntry};
@@ -703,7 +706,7 @@ mod editor {
         p.add(CreateEntry {
             origin: p.origin(),
             id: "character",
-            menu_label: Some(|| "Character".to_string()),
+            menu_label: Some(|| rust_i18n::t!("LevelEditor.Create.Character").to_string()),
             environment_label: None,
             quick_add: None,
             order: 50,

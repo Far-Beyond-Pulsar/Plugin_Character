@@ -10,7 +10,7 @@ description = "pulsar.character: a character as one component (a facade) over a 
 # cargo build -p <this package> --release --features dll
 dll = ["editor", "dep:plugin_editor_api", "plugin_editor_api/editor", "plugin_editor_api/shared-dylibs"]
 # The Create menu's character (`ui_level_editor::extend::CreateEntry`).
-editor = ["dep:ui_level_editor"]
+editor = ["dep:ui_level_editor", "dep:rust-i18n"]
 
 [dependencies]
 # The plugin library's editor plugin entry point (feature `dll`).
@@ -28,6 +28,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 ui_level_editor = { workspace = true, optional = true }
+# The Create menu entry's translated text.
+rust-i18n = { workspace = true, optional = true }
 
 [lints]
 workspace = true
