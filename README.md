@@ -38,9 +38,19 @@ Each frame the `pulsar.character.move` system turns the character's
 speed. It gets to its speed, and to a stop, at `acceleration`, and an animation
 that picks poses by where the character goes hears it here
 (`pulsar_scene_model::motion::Course`). While `crouch` is set it asks the controller for `crouch_height`, walks
-at `crouch_speed` and brings the object's camera down with the capsule; cleared,
+at `crouch_speed` (while `sprint` is set, at `sprint_speed`) and brings the object's camera down with the capsule; cleared,
 the character stands up once the controller has room to. It runs after the player's input is read (`pulsar.input.devices`) and
 before physics steps (`pulsar.physics.step`).
+
+A character that a player controls over a network walks by numbered steps
+instead (`pulsar_scene_model::piloted`): on the player's machine each step is
+made from what they ask now, on the server from the same asks as they arrive,
+so both controllers do the same. The server knows a player's direction, view,
+jump, crouch and sprint. It does not learn of a speed that a script changed only
+on the player's machine: use `sprint`, or change it in an event that runs on
+the server. `crouching` says whether it is crouched, on every machine. Another
+player's character is left where the server has it, and its animation hears how
+it goes.
 
 With the plugin disabled, a level holding characters still loads. Each
 character is kept as an unresolved component with its data intact, and its
