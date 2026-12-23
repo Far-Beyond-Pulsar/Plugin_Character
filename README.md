@@ -35,7 +35,9 @@ and reaches the controller by class name and property, as a script does.
 
 Each frame the `pulsar.character.move` system turns the character's
 `move_input` and `jump` into the controller's desired velocity and vertical
-speed. While `crouch` is set it asks the controller for `crouch_height`, walks
+speed. It gets to its speed, and to a stop, at `acceleration`, and an animation
+that picks poses by where the character goes hears it here
+(`pulsar_scene_model::motion::Course`). While `crouch` is set it asks the controller for `crouch_height`, walks
 at `crouch_speed` and brings the object's camera down with the capsule; cleared,
 the character stands up once the controller has room to. It runs after the player's input is read (`pulsar.input.devices`) and
 before physics steps (`pulsar.physics.step`).
