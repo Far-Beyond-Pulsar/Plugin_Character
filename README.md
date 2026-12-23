@@ -39,7 +39,9 @@ speed. It gets to its speed, and to a stop, at `acceleration`, and an animation
 that picks poses by where the character goes hears it here
 (`pulsar_scene_model::motion::Course`). While `crouch` is set it asks the controller for `crouch_height`, walks
 at `crouch_speed` (while `sprint` is set, at `sprint_speed`) and brings the object's camera down with the capsule; cleared,
-the character stands up once the controller has room to. It runs after the player's input is read (`pulsar.input.devices`) and
+the character stands up once the controller has room to. Where water carries the controller it swims (`swimming`) at
+`swim_speed`, where it looks: along the surface when it looks about level, down with a look down or with `crouch`, and up
+with a look up. `jump` is a stroke up, and takes it out onto a quay or a boat it swims against. It runs after the player's input is read (`pulsar.input.devices`) and
 before physics steps (`pulsar.physics.step`).
 
 `control_yaw`, `control_pitch` and `move_input` are as on level ground. The

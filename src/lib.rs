@@ -63,6 +63,7 @@ const CAMERA: &str = "CameraComponent";
 #[engine_class(category = "Gameplay", clone, debug, serialize, deserialize)]
 #[category("Character", category_color = "#F4A261")]
 #[category("Crouch", category_color = "#C0A060")]
+#[category("Swim", category_color = "#4A90D9")]
 #[category("Control Rotation", category_color = "#40C080")]
 #[category("Rotation", category_color = "#5AA0E0")]
 #[serde(default)]
@@ -100,7 +101,8 @@ pub struct CharacterComponent {
     #[property(category = "Character")]
     pub move_input: [f32; 2],
     /// Jump on the next frame the controller is grounded; cleared when it
-    /// does. A crouched character does not jump: the ask is dropped.
+    /// does. A crouched character does not jump: the ask is dropped. A swimming
+    /// one makes a stroke up, which at the surface takes it out of the water.
     #[property(category = "Character")]
     pub jump: bool,
     /// A direction to walk in the world (not the character's own), added by
@@ -126,6 +128,14 @@ pub struct CharacterComponent {
     /// What crouching changed, to undo it. Not saved.
     #[serde(skip)]
     pub crouched: Crouched,
+    /// Swimming speed, metres per second, at full input. It swims where water
+    /// reaches its chest: forward is where it looks, down and up too, `jump`
+    /// goes up and `crouch` down.
+    #[property(min = 0.0, max = 100.0, step = 0.1, category = "Swim")]
+    pub swim_speed: f32,
+    /// Whether it swims. Not to be set.
+    #[property(category = "Swim")]
+    pub swimming: bool,
 
     /// The controller's view direction: yaw in degrees (counter-clockwise seen
     /// from above, as an object's rotation about Y), driven by the look input
@@ -200,6 +210,8 @@ impl Default for CharacterComponent {
             crouch_speed: 2.0,
             crouching: false,
             crouched: Crouched::default(),
+            swim_speed: 2.0,
+            swimming: false,
             control_yaw: 0.0,
             control_pitch: 0.0,
             control_roll: 0.0,
@@ -361,6 +373,31 @@ pub fn movement_direction(yaw_deg: f32, input: [f32; 2]) -> [f32; 3] {
     ]
 }
 
+/// Looking down or up by less than this share of straight down, it swims level:
+/// a player rarely looks quite level.
+const LEVEL_SWIM: f32 = 0.25;
+
+/// Where a character swims, metres per second: x, up and z as if it stood level.
+/// `direction` is over the ground, 1 long at full input, and what of it goes
+/// where it looks goes up and down as that does. Holding crouch it goes down.
+pub fn swim_velocity(
+    direction: [f32; 3],
+    yaw_deg: f32,
+    pitch_deg: f32,
+    down: bool,
+    speed: f32,
+) -> [f32; 3] {
+    let ahead = Vec3::from(movement_direction(yaw_deg, [0.0, 1.0]));
+    let direction = Vec3::from(direction);
+    let forward = direction.dot(ahead);
+    let looks = pitch_deg.to_radians().sin();
+    let steep = ((looks.abs() - LEVEL_SWIM) / (1.0 - LEVEL_SWIM)).max(0.0);
+    let steep = steep.copysign(looks);
+    let level = direction + ahead * forward * ((1.0 - steep * steep).sqrt() - 1.0);
+    let rise = if down { -1.0 } else { forward * steep };
+    (Vec3::new(level.x, rise, level.z).clamp_length_max(1.0) * speed).to_array()
+}
+
 /// The yaw (degrees) that faces along ground direction `direction` (the view
 /// convention of [`movement_direction`]).
 pub fn yaw_facing(direction: [f32; 3]) -> f32 {
@@ -457,6 +494,8 @@ struct Step {
     acceleration: f32,
     velocity: [f32; 2],
     crouched: Crouched,
+    swim_speed: f32,
+    swimming: bool,
     /// The ground direction walked this frame (unit or shorter), as if it
     /// stood level.
     direction: [f32; 3],
@@ -499,6 +538,8 @@ impl Step {
             acceleration: character.acceleration.max(0.1),
             velocity: character.velocity,
             crouched: character.crouched,
+            swim_speed: character.swim_speed,
+            swimming: character.swimming,
             direction,
             stance,
             stood: character.stance,
@@ -574,30 +615,43 @@ fn drive(ctx: &mut SystemContext<'_>) {
         let Some(controller) = controller_index(world, step.owner) else {
             continue;
         };
+        let swimming = flag(world, &step, controller, "swimming");
+        let [pitch, yaw, _] = step.control;
+        let down = step.crouch;
+        // Swimming it goes down where walking it crouches.
+        step.crouch &= !swimming;
         let crouched = crouch(world, &step, controller, seconds);
-        let speed = if crouched {
+        step.crouch = down;
+        let speed = if swimming {
+            step.swim_speed
+        } else if crouched {
             step.crouch_speed
         } else {
             step.standing_speed(step.sprint)
         };
-        let [x, _, z] = step.direction.map(|axis| axis * speed);
+        let [x, rise, z] = if swimming {
+            swim_velocity(step.direction, yaw, pitch, down, speed)
+        } else {
+            step.direction.map(|axis| axis * speed)
+        };
         let stand = world.get::<Piloted>(step.owner).and_then(Piloted::stand);
         let velocity = match stand {
             Some((_, stand)) => stand.velocity,
             None => speed_toward(step.velocity, [x, z], step.acceleration * seconds),
         };
-        if velocity != step.velocity || crouched != step.crouching {
+        if (velocity, crouched, swimming) != (step.velocity, step.crouching, step.swimming) {
             if let Some(mut character) = world.get_mut::<CharacterComponent>(step.instance) {
                 character.velocity = velocity;
                 character.crouching = crouched;
+                character.swimming = swimming;
             }
         }
-        let desired = step.stance * Vec3::new(velocity[0], 0.0, velocity[1]);
+        let desired = step.stance * Vec3::new(velocity[0], rise, velocity[1]);
         let desired = serde_json::json!(desired.to_array());
         set_controller(world, &step, controller, "desired_velocity", desired);
         say_course(world, &step, speed);
         let jump = step.jump.filter(|_| !crouched);
-        let jumps = jump.filter(|_| is_grounded(world, &step, controller));
+        let jumps = jump.filter(|_| swimming || flag(world, &step, controller, "grounded"));
         let mut heard = jump.is_none() || jumps.is_some();
         if piloted && played.is_none() {
             heard &= ask(world, &step, jumps.is_some(), seconds);
@@ -617,14 +671,17 @@ fn drive(ctx: &mut SystemContext<'_>) {
 /// server says, and its animation hears how it goes.
 fn show(world: &mut pulsar_scenedb::World, mut step: Step, mirrored: Mirrored, seconds: f32) {
     step.crouch = step.crouching;
+    let mut swimming = false;
     if let Some(controller) = controller_index(world, step.owner) {
+        swimming = flag(world, &step, controller, "swimming");
         crouch(world, &step, controller, seconds);
     }
     let [x, _, z] = (step.stance.inverse() * Vec3::from(mirrored.velocity)).into();
-    if step.velocity != [x, z] || step.stood != step.stance {
+    if (step.velocity, step.stood, step.swimming) != ([x, z], step.stance, swimming) {
         if let Some(mut character) = world.get_mut::<CharacterComponent>(step.instance) {
             character.velocity = [x, z];
             character.stance = step.stance;
+            character.swimming = swimming;
         }
     }
     let speed = x.hypot(z);
@@ -692,6 +749,13 @@ fn piloted_step(step: &Step, standing: f32, number: u32, ask: Ask) -> piloted::S
         } else {
             standing
         },
+        swim: swim_velocity(
+            ask.direction(),
+            ask.yaw(),
+            ask.pitch(),
+            ask.crouch(),
+            step.swim_speed,
+        ),
         standing_height: standing,
     }
 }
@@ -708,9 +772,10 @@ fn standing_height(world: &pulsar_scenedb::World, step: &Step) -> f32 {
     (step.crouched.standing_height).unwrap_or_else(|| height().unwrap_or_default() as f32)
 }
 
-fn is_grounded(world: &pulsar_scenedb::World, step: &Step, controller: u32) -> bool {
+/// A property of the controller that is true or not.
+fn flag(world: &pulsar_scenedb::World, step: &Step, controller: u32, property: &str) -> bool {
     pulsar_world_registry::get_component_property(
-        world, step.owner, CONTROLLER, controller, "grounded",
+        world, step.owner, CONTROLLER, controller, property,
     )
     .ok()
     .and_then(|value| value.as_bool())
