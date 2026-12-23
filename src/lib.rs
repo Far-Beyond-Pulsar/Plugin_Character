@@ -15,7 +15,9 @@
 //! `jump` into the controller's desired velocity and vertical speed: after
 //! the player's input is read (`pulsar.input.devices`), before physics steps
 //! (`pulsar.physics.step`). A character gets to its speed at `acceleration`,
-//! and tells an animation that asks (`motion::Course`) where it goes.
+//! and tells an animation that asks (`motion::Course`) where it goes. One that
+//! a player controls over the network does as they ask, on their machine at
+//! once and on the server when it hears of it (`pulsar_scene_model::piloted`).
 //!
 //! With the plugin disabled, a level holding characters loads them as
 //! unresolved components with their data kept; the members stay their own
@@ -28,7 +30,8 @@ use engine_backend::scene::{ClassSpec, ComponentsBuilder, Transform};
 use engine_class_derive::{engine_class, world_component};
 use pulsar_world_registry::pulsar_scene_model::attachments::{self, ComponentOwner};
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
-use pulsar_world_registry::pulsar_scene_model::motion::Course;
+use pulsar_world_registry::pulsar_scene_model::motion::{Course, Mirrored};
+use pulsar_world_registry::pulsar_scene_model::piloted::{self, speed_toward, Ask, Held, Piloted};
 use pulsar_world_registry::systems::COMPONENTS;
 use pulsar_world_registry::{Presentation, System, SystemContext};
 
@@ -70,6 +73,15 @@ pub struct CharacterComponent {
     /// saved.
     #[serde(skip)]
     pub velocity: [f32; 2],
+    /// Walk at `sprint_speed` while this is set: the player's sprint action
+    /// or a script sets it. A crouched character does not sprint. Over a
+    /// network this is how a player goes faster: their machine cannot say
+    /// how fast that is.
+    #[property(category = "Character")]
+    pub sprint: bool,
+    /// Walking speed while `sprint` is set, metres per second, at full input.
+    #[property(min = 0.0, max = 100.0, step = 0.1, category = "Character")]
+    pub sprint_speed: f32,
     /// Upward speed a jump starts with, metres per second.
     #[property(min = 0.0, max = 100.0, step = 0.1, category = "Character")]
     pub jump_speed: f32,
@@ -94,9 +106,14 @@ pub struct CharacterComponent {
     #[property(min = 0.0, max = 100.0, step = 0.01, category = "Crouch")]
     pub crouch_height: f32,
     /// Walking speed while crouched, metres per second, at full input;
-    /// `walk_speed` (and what a sprint makes of it) applies again standing.
+    /// `walk_speed` or `sprint_speed` applies again standing.
     #[property(min = 0.0, max = 100.0, step = 0.1, category = "Crouch")]
     pub crouch_speed: f32,
+    /// Whether it is crouched: it asked for it, or there is no room to stand.
+    /// Not to be set. Over a network the other players' machines have it from
+    /// the server.
+    #[property(replicated, category = "Crouch")]
+    pub crouching: bool,
     /// What crouching changed, to undo it. Not saved.
     #[serde(skip)]
     pub crouched: Crouched,
@@ -162,6 +179,8 @@ impl Default for CharacterComponent {
             walk_speed: 4.0,
             acceleration: 20.0,
             velocity: [0.0; 2],
+            sprint: false,
+            sprint_speed: 7.0,
             jump_speed: 5.0,
             move_input: [0.0, 0.0],
             jump: false,
@@ -169,6 +188,7 @@ impl Default for CharacterComponent {
             crouch: false,
             crouch_height: 1.2,
             crouch_speed: 2.0,
+            crouching: false,
             crouched: Crouched::default(),
             control_yaw: 0.0,
             control_pitch: 0.0,
@@ -343,17 +363,6 @@ pub fn turn_toward(current: f32, target: f32, max_step: f32) -> f32 {
     }
 }
 
-/// `current` brought toward `target` by at most `max_step`.
-pub fn speed_toward(current: [f32; 2], target: [f32; 2], max_step: f32) -> [f32; 2] {
-    let left = [target[0] - current[0], target[1] - current[1]];
-    let length = left[0].hypot(left[1]);
-    if length <= max_step {
-        return target;
-    }
-    let part = max_step / length;
-    [current[0] + left[0] * part, current[1] + left[1] * part]
-}
-
 /// The character's movement system.
 pub const MOVE: System = System::new("pulsar.character.move", drive)
     .after(&["pulsar.input.devices", COMPONENTS])
@@ -423,10 +432,14 @@ struct Step {
     owner: pulsar_scenedb::Entity,
     instance: pulsar_scenedb::Entity,
     jump: Option<f32>,
+    jump_speed: f32,
     crouch: bool,
+    crouching: bool,
     crouch_height: f32,
     crouch_speed: f32,
     walk_speed: f32,
+    sprint: bool,
+    sprint_speed: f32,
     acceleration: f32,
     velocity: [f32; 2],
     crouched: Crouched,
@@ -438,162 +451,321 @@ struct Step {
     rate: f32,
 }
 
+impl Step {
+    fn read(
+        instance: pulsar_scenedb::Entity,
+        owner: pulsar_scenedb::Entity,
+        character: &CharacterComponent,
+    ) -> Self {
+        // Right and forward of the view's yaw, plus what was asked of the world.
+        let mut direction = movement_direction(character.control_yaw, character.move_input);
+        for axis in [0, 2] {
+            direction[axis] += character.world_input[axis];
+        }
+        let length = direction[0].hypot(direction[2]).max(1.0);
+        direction = [direction[0] / length, 0.0, direction[2] / length];
+        Self {
+            owner,
+            instance,
+            jump: character.jump.then_some(character.jump_speed),
+            jump_speed: character.jump_speed,
+            crouch: character.crouch,
+            crouching: character.crouching,
+            crouch_height: character.crouch_height,
+            crouch_speed: character.crouch_speed,
+            walk_speed: character.walk_speed,
+            sprint: character.sprint,
+            sprint_speed: character.sprint_speed,
+            acceleration: character.acceleration.max(0.1),
+            velocity: character.velocity,
+            crouched: character.crouched,
+            direction,
+            control: [
+                character.control_pitch,
+                character.control_yaw,
+                character.control_roll,
+            ],
+            pitch_yaw_roll_follow: [
+                character.use_controller_rotation_pitch,
+                character.use_controller_rotation_yaw,
+                character.use_controller_rotation_roll,
+            ],
+            orient: character.orient_rotation_to_movement,
+            rate: character.rotation_rate.max(0.0),
+        }
+    }
+
+    /// Metres per second at full input, not crouched.
+    fn standing_speed(&self, sprint: bool) -> f32 {
+        if sprint {
+            self.sprint_speed
+        } else {
+            self.walk_speed
+        }
+    }
+}
+
 /// [`MOVE`]: every enabled character sets its controller's desired velocity
 /// from `move_input` (in the owner's facing plane, `walk_speed` at full
-/// input, `crouch_speed` crouched), crouches or stands it, and starts a jump
-/// when asked and grounded.
+/// input, `sprint_speed` sprinting, `crouch_speed` crouched), crouches or stands it, and starts a jump
+/// when asked and grounded. One that a player controls over the network does
+/// as they ask ([`Piloted`]), and one that a server moves is left to it
+/// ([`Mirrored`]).
 fn drive(ctx: &mut SystemContext<'_>) {
     let world = &mut *ctx.world;
+    let seconds = ctx.delta_seconds;
     let steps: Vec<Step> = world
         .query::<(&CharacterComponent, &ComponentOwner)>()
         .filter(|(_, (_, link))| link.is_enabled())
-        .map(|(instance, (character, link))| {
-            // Right and forward of the view's yaw, plus what was asked of the world.
-            let mut direction = movement_direction(character.control_yaw, character.move_input);
-            for axis in [0, 2] {
-                direction[axis] += character.world_input[axis];
-            }
-            let length = (direction[0] * direction[0] + direction[2] * direction[2])
-                .sqrt()
-                .max(1.0);
-            direction = [direction[0] / length, 0.0, direction[2] / length];
-            Step {
-                owner: link.entity(),
-                instance,
-                jump: character.jump.then_some(character.jump_speed),
-                crouch: character.crouch,
-                crouch_height: character.crouch_height,
-                crouch_speed: character.crouch_speed,
-                walk_speed: character.walk_speed,
-                acceleration: character.acceleration.max(0.1),
-                velocity: character.velocity,
-                crouched: character.crouched,
-                direction,
-                control: [
-                    character.control_pitch,
-                    character.control_yaw,
-                    character.control_roll,
-                ],
-                pitch_yaw_roll_follow: [
-                    character.use_controller_rotation_pitch,
-                    character.use_controller_rotation_yaw,
-                    character.use_controller_rotation_roll,
-                ],
-                orient: character.orient_rotation_to_movement,
-                rate: character.rotation_rate.max(0.0),
-            }
-        })
+        .map(|(instance, (character, link))| Step::read(instance, link.entity(), character))
         .collect();
-    let seconds = ctx.delta_seconds;
-    for step in steps {
-        // The body's own rotation: it follows the control rotation on the axes
-        // that ask, and turns toward its movement otherwise.
-        // Read first and write only a change: a write marks the transform
-        // moved, and the physics step would take the body's position from it.
-        let current = world
-            .get::<Transform>(step.owner)
-            .map(|t| t.load().rotation);
-        if let Some(current) = current {
-            let [mut pitch, mut yaw, mut roll] = current;
-            let [follow_pitch, follow_yaw, follow_roll] = step.pitch_yaw_roll_follow;
-            if follow_pitch {
-                pitch = step.control[0];
-            }
-            if follow_roll {
-                roll = step.control[2];
-            }
-            if follow_yaw {
-                yaw = step.control[1];
-            } else if step.orient && step.direction[0].hypot(step.direction[2]) > 0.01 {
-                yaw = turn_toward(yaw, yaw_facing(step.direction), step.rate * seconds);
-            }
-            if [pitch, yaw, roll] != current {
-                if let Some(mut transform) = world.get_mut::<Transform>(step.owner) {
-                    transform.get_mut().rotation = [pitch, yaw, roll];
-                }
-            }
+    for mut step in steps {
+        if let Some(mirrored) = world.get::<Mirrored>(step.owner).copied() {
+            show(world, step, mirrored, seconds);
+            continue;
         }
-        // The camera of this object follows the control rotation.
-        if let Some(camera) = class_index(world, step.owner, CAMERA) {
-            let _ = pulsar_world_registry::set_component_property(
-                world,
-                step.owner,
-                CAMERA,
-                camera,
-                "control_yaw_deg",
-                serde_json::json!(step.control[1]),
-            );
-            let follows = pulsar_world_registry::get_component_property(
-                world,
-                step.owner,
-                CAMERA,
-                camera,
-                "use_pawn_control_rotation",
-            )
-            .ok()
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
-            if follows {
-                let _ = pulsar_world_registry::set_component_property(
-                    world,
-                    step.owner,
-                    CAMERA,
-                    camera,
-                    "pitch_deg",
-                    serde_json::json!(step.control[0]),
-                );
-            }
+        let piloted = world.get::<Piloted>(step.owner).is_some();
+        let played = piloted.then(|| follow(world, &step, seconds)).flatten();
+        if let Some(ask) = played {
+            step.direction = ask.direction();
+            step.control[..2].copy_from_slice(&[ask.pitch(), ask.yaw()]);
+            step.crouch = ask.crouch();
+            step.sprint = ask.sprint();
+            step.jump = None;
         }
+        turn_body(world, &step, seconds);
+        aim_camera(world, &step);
         if let Some(mut character) = world.get_mut::<CharacterComponent>(step.instance) {
             character.world_input = [0.0; 3];
+            if played.is_some() {
+                // What scripts and the camera see is what the player does.
+                [character.control_pitch, character.control_yaw, _] = step.control;
+                character.crouch = step.crouch;
+                character.sprint = step.sprint;
+                character.jump = false;
+            }
         }
         let Some(controller) = controller_index(world, step.owner) else {
             continue;
-        };
-        let set = |world: &mut pulsar_scenedb::World, property: &str, value: serde_json::Value| {
-            if let Err(error) = pulsar_world_registry::set_component_property(
-                world, step.owner, CONTROLLER, controller, property, value,
-            ) {
-                tracing::warn!("character: {CONTROLLER}.{property}: {error}");
-            }
         };
         let crouched = crouch(world, &step, controller, seconds);
         let speed = if crouched {
             step.crouch_speed
         } else {
-            step.walk_speed
+            step.standing_speed(step.sprint)
         };
         let [x, _, z] = step.direction.map(|axis| axis * speed);
-        let velocity = speed_toward(step.velocity, [x, z], step.acceleration * seconds);
-        if velocity != step.velocity {
+        let stand = world.get::<Piloted>(step.owner).and_then(Piloted::stand);
+        let velocity = match stand {
+            Some((_, stand)) => stand.velocity,
+            None => speed_toward(step.velocity, [x, z], step.acceleration * seconds),
+        };
+        if velocity != step.velocity || crouched != step.crouching {
             if let Some(mut character) = world.get_mut::<CharacterComponent>(step.instance) {
                 character.velocity = velocity;
+                character.crouching = crouched;
             }
         }
-        set(
-            world,
-            "desired_velocity",
-            serde_json::json!([velocity[0], 0.0, velocity[1]]),
-        );
+        let desired = serde_json::json!([velocity[0], 0.0, velocity[1]]);
+        set_controller(world, &step, controller, "desired_velocity", desired);
         say_course(world, &step, speed);
-        if crouched && step.jump.is_some() {
+        let jump = step.jump.filter(|_| !crouched);
+        let jumps = jump.filter(|_| is_grounded(world, &step, controller));
+        let mut heard = jump.is_none() || jumps.is_some();
+        if piloted && played.is_none() {
+            heard &= ask(world, &step, jumps.is_some(), seconds);
+        } else if let Some(speed) = jumps {
+            let speed = serde_json::json!(speed);
+            set_controller(world, &step, controller, "vertical_velocity", speed);
+        }
+        if heard && step.jump.is_some() {
             if let Some(mut character) = world.get_mut::<CharacterComponent>(step.instance) {
                 character.jump = false;
             }
-        } else if let Some(speed) = step.jump {
-            let grounded = pulsar_world_registry::get_component_property(
-                world, step.owner, CONTROLLER, controller, "grounded",
-            )
-            .ok()
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
-            if grounded {
-                set(world, "vertical_velocity", serde_json::json!(speed));
-                if let Some(mut character) = world.get_mut::<CharacterComponent>(step.instance) {
-                    character.jump = false;
-                }
-            }
         }
+    }
+}
+
+/// A character that the server moves, on a player's machine: it crouches as the
+/// server says, and its animation hears how it goes.
+fn show(world: &mut pulsar_scenedb::World, mut step: Step, mirrored: Mirrored, seconds: f32) {
+    step.crouch = step.crouching;
+    if let Some(controller) = controller_index(world, step.owner) {
+        crouch(world, &step, controller, seconds);
+    }
+    let [x, _, z] = mirrored.velocity;
+    if step.velocity != [x, z] {
+        if let Some(mut character) = world.get_mut::<CharacterComponent>(step.instance) {
+            character.velocity = [x, z];
+        }
+    }
+    let speed = x.hypot(z);
+    step.direction = if speed > 0.01 {
+        [x / speed, 0.0, z / speed]
+    } else {
+        [0.0; 3]
+    };
+    // Where it looks is not said, but its body is turned as the server has it.
+    step.orient &= !step.pitch_yaw_roll_follow[1];
+    step.pitch_yaw_roll_follow = [false; 3];
+    say_course(world, &step, speed);
+}
+
+/// On the server: has the controller play what the player asked since the last
+/// frame, and says what that was. `None` on the player's own machine.
+fn follow(world: &mut pulsar_scenedb::World, step: &Step, seconds: f32) -> Option<Ask> {
+    let standing = standing_height(world, step);
+    let mut piloted = world.get_mut::<Piloted>(step.owner)?;
+    if piloted.is_ahead() {
+        return None;
+    }
+    for (number, ask) in piloted.next_asks(seconds, Ask::default()) {
+        piloted.step(piloted_step(step, standing, number, ask));
+    }
+    Some(piloted.played())
+}
+
+/// On the player's machine: asks for what `step` does, and has the controller
+/// play it at once. `false`: no step of the controller is due in this frame,
+/// so a jump has to be asked for in the next.
+fn ask(world: &mut pulsar_scenedb::World, step: &Step, jump: bool, seconds: f32) -> bool {
+    let standing = standing_height(world, step);
+    let Some(mut piloted) = world.get_mut::<Piloted>(step.owner) else {
+        return true;
+    };
+    let [pitch, yaw, _] = step.control;
+    let held = Held {
+        jump,
+        crouch: step.crouch,
+        sprint: step.sprint,
+    };
+    let ask = Ask::new(step.direction, yaw, pitch, held);
+    let asks = piloted.next_asks(seconds, ask);
+    let due = !asks.is_empty();
+    for (number, ask) in asks {
+        piloted.step(piloted_step(step, standing, number, ask));
+    }
+    due
+}
+
+/// What both machines make of the same ask.
+fn piloted_step(step: &Step, standing: f32, number: u32, ask: Ask) -> piloted::Step {
+    let [x, _, z] = ask.direction();
+    piloted::Step {
+        number,
+        direction: [x, z],
+        speed: step.standing_speed(ask.sprint()),
+        crouched_speed: step.crouch_speed,
+        acceleration: step.acceleration,
+        jump: if ask.jump() { step.jump_speed } else { 0.0 },
+        crouch: ask.crouch(),
+        height: if ask.crouch() {
+            step.crouch_height.min(standing)
+        } else {
+            standing
+        },
+        standing_height: standing,
+    }
+}
+
+/// The height of the character's controller when it stands.
+fn standing_height(world: &pulsar_scenedb::World, step: &Step) -> f32 {
+    let height = || {
+        let controller = controller_index(world, step.owner)?;
+        let height = pulsar_world_registry::get_component_property(
+            world, step.owner, CONTROLLER, controller, "height",
+        );
+        height.ok()?.as_f64()
+    };
+    (step.crouched.standing_height).unwrap_or_else(|| height().unwrap_or_default() as f32)
+}
+
+fn is_grounded(world: &pulsar_scenedb::World, step: &Step, controller: u32) -> bool {
+    pulsar_world_registry::get_component_property(
+        world, step.owner, CONTROLLER, controller, "grounded",
+    )
+    .ok()
+    .and_then(|value| value.as_bool())
+    .unwrap_or(false)
+}
+
+fn set_controller(
+    world: &mut pulsar_scenedb::World,
+    step: &Step,
+    controller: u32,
+    property: &str,
+    value: serde_json::Value,
+) {
+    if let Err(error) = pulsar_world_registry::set_component_property(
+        world, step.owner, CONTROLLER, controller, property, value,
+    ) {
+        tracing::warn!("character: {CONTROLLER}.{property}: {error}");
+    }
+}
+
+/// The body's own rotation: it follows the control rotation on the axes that
+/// ask, and turns toward its movement otherwise.
+fn turn_body(world: &mut pulsar_scenedb::World, step: &Step, seconds: f32) {
+    // Read first and write only a change: a write marks the transform
+    // moved, and the physics step would take the body's position from it.
+    let current = world
+        .get::<Transform>(step.owner)
+        .map(|t| t.load().rotation);
+    let Some(current) = current else {
+        return;
+    };
+    let [mut pitch, mut yaw, mut roll] = current;
+    let [follow_pitch, follow_yaw, follow_roll] = step.pitch_yaw_roll_follow;
+    if follow_pitch {
+        pitch = step.control[0];
+    }
+    if follow_roll {
+        roll = step.control[2];
+    }
+    if follow_yaw {
+        yaw = step.control[1];
+    } else if step.orient && step.direction[0].hypot(step.direction[2]) > 0.01 {
+        yaw = turn_toward(yaw, yaw_facing(step.direction), step.rate * seconds);
+    }
+    if [pitch, yaw, roll] != current {
+        if let Some(mut transform) = world.get_mut::<Transform>(step.owner) {
+            transform.get_mut().rotation = [pitch, yaw, roll];
+        }
+    }
+}
+
+/// The camera of the character's object follows the control rotation.
+fn aim_camera(world: &mut pulsar_scenedb::World, step: &Step) {
+    let Some(camera) = class_index(world, step.owner, CAMERA) else {
+        return;
+    };
+    let _ = pulsar_world_registry::set_component_property(
+        world,
+        step.owner,
+        CAMERA,
+        camera,
+        "control_yaw_deg",
+        serde_json::json!(step.control[1]),
+    );
+    let follows = pulsar_world_registry::get_component_property(
+        world,
+        step.owner,
+        CAMERA,
+        camera,
+        "use_pawn_control_rotation",
+    )
+    .ok()
+    .and_then(|value| value.as_bool())
+    .unwrap_or(false);
+    if follows {
+        let _ = pulsar_world_registry::set_component_property(
+            world,
+            step.owner,
+            CAMERA,
+            camera,
+            "pitch_deg",
+            serde_json::json!(step.control[0]),
+        );
     }
 }
 
@@ -827,17 +999,6 @@ mod tests {
             );
             assert_eq!(character.control_pitch, late_pitch, "{look:?}");
         }
-    }
-
-    #[test]
-    fn speed_comes_and_goes_a_step_at_a_time_and_arrives() {
-        let mut speed = [0.0, 0.0];
-        for _ in 0..3 {
-            speed = speed_toward(speed, [3.0, 4.0], 2.0);
-        }
-        assert_eq!(speed, [3.0, 4.0]);
-        let [x, z] = speed_toward(speed, [0.0, 0.0], 2.0);
-        near([x, 0.0, z], [1.8, 0.0, 2.4]);
     }
 
     /// Splitting a motion between two frames and a tick changes nothing: the
