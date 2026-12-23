@@ -42,6 +42,11 @@ at `crouch_speed` (while `sprint` is set, at `sprint_speed`) and brings the obje
 the character stands up once the controller has room to. It runs after the player's input is read (`pulsar.input.devices`) and
 before physics steps (`pulsar.physics.step`).
 
+`control_yaw`, `control_pitch` and `move_input` are as on level ground. The
+way the ground stands is the controller's (`pulsar_scene_model::motion::Stance`):
+on a planet the body, the walk and the course are turned with it, so a character
+walks around one upright and scripts need no other numbers there.
+
 A character that a player controls over a network walks by numbered steps
 instead (`pulsar_scene_model::piloted`): on the player's machine each step is
 made from what they ask now, on the server from the same asks as they arrive,
