@@ -1058,6 +1058,8 @@ mod editor {
     }
 
     pub(super) fn build(p: &mut pulsar_plugins::PluginBuilder) {
+        // The property categories of the component, translated where shown.
+        pulsar_plugins::translations!(p);
         p.add(CreateEntry {
             origin: p.origin(),
             id: "character",
