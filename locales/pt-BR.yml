@@ -1,0 +1,11 @@
+# Character plugin translations - pt-BR
+
+LevelEditor.Create.Character: "Personagem"
+
+# Property categories (keyed by the English text)
+"Appearance": "Aparência"
+"Character": "Personagem"
+"Control Rotation": "Rotação de controle"
+"Crouch": "Agachar"
+"Gameplay": "Jogabilidade"
+"Rotation": "Rotação"

@@ -1,0 +1,11 @@
+# Character plugin translations - zh-CN
+
+LevelEditor.Create.Character: "角色"
+
+# Property categories (keyed by the English text)
+"Appearance": "外观"
+"Character": "角色"
+"Control Rotation": "控制旋转"
+"Crouch": "下蹲"
+"Gameplay": "玩法"
+"Rotation": "旋转"
