@@ -1,0 +1,12 @@
+[package]
+name = "character_api"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The character plugin's contract other plugins use: asking a character to walk. No statics, no registrations."
+
+[dependencies]
+pulsar_world_registry = { workspace = true }
+
+[lints]
+workspace = true

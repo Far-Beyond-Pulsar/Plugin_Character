@@ -9,6 +9,7 @@ enabled_by_default = true
 root = "character_plugin"
 provides = [
     { id = "pulsar.character.classes", kind = "class", members = ["CharacterComponent"], version = 4 },
+    { id = "pulsar.character.api", kind = "api", members = ["character_api"], version = 1 },
 ]
 # The classes a character places with itself: by class name, so the plugin
 # links none of their crates (runtime `class` contracts).
@@ -16,5 +17,7 @@ requires = [
     { id = "pulsar.meshes.classes" },
     { id = "pulsar.animation.classes" },
     { id = "pulsar.physics.classes" },
+    # Its controller, driven every frame.
+    { id = "pulsar.physics.api" },
     { id = "pulsar.input.classes", optional = true },
 ]

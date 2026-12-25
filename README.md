@@ -17,6 +17,7 @@ same way.
 
 | Crate | Path | What |
 |---|---|---|
+| `character_api` | `api/` | What other plugins use of a character every frame, without this plugin's crates: how fast it walks and the way it is asked to go (`Character`) |
 | `character_plugin` | `.` | Character (`pulsar.character`): the plugin's root crate. It holds the `CharacterComponent` class, its movement system `pulsar.character.move`, and the level editor's Create entry (with `editor`) |
 
 `CharacterComponent` is what a user places and a script drives. In the
@@ -30,8 +31,9 @@ instance nested under it, owned by its own plugin:
 - `CharacterControllerComponent` (physics)
 - `PlayerInputComponent` (input), when that plugin is enabled
 
-The plugin links none of their crates. It requires their `class` contracts,
-and reaches the controller by class name and property, as a script does.
+The plugin links none of their crates. It requires their `class` contracts to
+place them, and drives the controller through physics' `CharacterController`
+(`physics_api::character`): typed properties, with no names looked up in a frame.
 
 Each frame the `pulsar.character.move` system turns the character's
 `move_input` and `jump` into the controller's desired velocity and vertical
@@ -67,11 +69,13 @@ member components stay live under their own plugins.
 - **Editor module** (what the editor links in addition): `character_plugin` with its
   `editor` feature (the Create menu's "Character").
 - **Requires**: the class contracts `pulsar.meshes.classes`,
-  `pulsar.animation.classes` and `pulsar.physics.classes`, plus
+  `pulsar.animation.classes` and `pulsar.physics.classes`, and
+  `pulsar.physics.api`, plus
   `pulsar.input.classes` (optional). The descriptor is `pulsar-plugin.toml`.
   If a required provider is absent or disabled, activation names it and
   disables this plugin.
-- **Provides**: `pulsar.character.classes` (`CharacterComponent`).
+- **Provides**: `pulsar.character.classes` (`CharacterComponent`) and
+  `pulsar.character.api` (`character_api`).
 
 ## Building and testing
 
