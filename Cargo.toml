@@ -24,6 +24,10 @@ pulsar_reflection = { workspace = true }
 pulsar_scenedb = { workspace = true }
 pulsar_world_registry = { workspace = true }
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
+# Its controller, driven every frame.
+physics_api = { workspace = true }
+# The engine's camera, which looks where the character does.
+helio_component = { workspace = true }
 glam = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -31,6 +35,10 @@ tracing = { workspace = true }
 ui_level_editor = { workspace = true, optional = true }
 # The Create menu entry's translated text.
 rust-i18n = { workspace = true, optional = true }
+
+[dev-dependencies]
+# What others use of a character resolves (`tests` in `lib.rs`).
+character_api = { workspace = true }
 
 [lints]
 workspace = true
