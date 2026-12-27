@@ -687,7 +687,8 @@ fn show(
         swimming = controller.swims(world);
         crouch(world, &step, controller, seconds);
     }
-    let [x, _, z] = (step.stance.inverse() * Vec3::from(mirrored.velocity)).into();
+    // What it stands in may carry it (the inside of a ship): it does not walk that.
+    let [x, _, z] = (step.stance.inverse() * Vec3::from(mirrored.own_velocity())).into();
     if (step.velocity, step.stood, step.swimming) != ([x, z], step.stance, swimming) {
         if let Some(mut character) = world.get_mut::<CharacterComponent>(step.instance) {
             character.velocity = [x, z];
