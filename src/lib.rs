@@ -35,7 +35,9 @@ use engine_class_derive::{engine_class, world_component};
 use glam::{EulerRot, Quat, Vec3};
 use helio_component::components::CameraComponent;
 use physics_api::character::CharacterController;
+use pulsar_events::EventHub;
 use pulsar_scenedb::{component_id, Entity, World};
+use pulsar_solids::Crossing;
 use pulsar_world_registry::pulsar_scene_model::attachments::{self, ComponentOwner};
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_world_registry::pulsar_scene_model::motion::{Course, Mirrored, Stance};
@@ -450,6 +452,12 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
         presentation: Presentation::Facade,
         ..ClassSpec::default()
     });
+    // Through a portal it goes on looking and walking the way it came out.
+    p.add(pulsar_solids::CrossingRegistration {
+        origin: p.origin(),
+        name: "character.turn",
+        crossed: went_through,
+    });
     // The frame's late look: the newest mouse motion turns the view ahead of the
     // tick that will apply it (`engine_backend::scene::game_hooks`).
     p.add(ControlRotationRegistration {
@@ -460,6 +468,55 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
     });
     #[cfg(feature = "editor")]
     editor::build(p);
+}
+
+/// The character of `crossing`'s traveller went through a passage: its view,
+/// the body, what it walks by and its camera turn with it, at once.
+fn went_through(world: &mut World, _: &EventHub, crossing: &Crossing) {
+    let owner = crossing.traveller;
+    let Some(instance) = world
+        .query::<(&CharacterComponent, &ComponentOwner)>()
+        .find(|(_, (_, link))| link.entity() == owner && link.is_enabled())
+        .map(|(instance, _)| instance)
+    else {
+        return;
+    };
+    let stance = Stance::of(world, owner);
+    let turn = crossing.passage.turn().as_quat();
+    let Some(mut character) = world.get_mut::<CharacterComponent>(instance) else {
+        return;
+    };
+    // As the character sees it: as if it stood level.
+    let level = stance.inverse() * turn * stance;
+    let turned_yaw = turned_yaw(character.control_yaw, level);
+    let by = wrap_degrees(turned_yaw - character.control_yaw);
+    let [x, z] = character.velocity;
+    let velocity = level * Vec3::new(x, 0.0, z);
+    character.velocity = [velocity.x, velocity.z];
+    character.world_input = (turn * Vec3::from(character.world_input)).to_array();
+    character.control_yaw = turned_yaw;
+    drop(character);
+    if stance == Quat::IDENTITY {
+        if let Some(mut transform) = world.get_mut::<Transform>(owner) {
+            let rotation = &mut transform.get_mut().rotation;
+            rotation[1] = wrap_degrees(rotation[1] + by);
+        }
+    }
+    if let Some(mut camera) =
+        camera_of(world, owner).and_then(|camera| world.get_mut::<CameraComponent>(camera))
+    {
+        camera.control_yaw_deg = turned_yaw;
+    }
+}
+
+/// The yaw (degrees) a view of `yaw` has once `turn` turned it. One that would
+/// look straight up or down keeps its own.
+pub fn turned_yaw(yaw: f32, turn: Quat) -> f32 {
+    let ahead = turn * Vec3::from(movement_direction(yaw, [0.0, 1.0]));
+    if ahead.x.hypot(ahead.z) < 0.1 {
+        return yaw;
+    }
+    yaw_facing(ahead.to_array())
 }
 
 /// The look action of `pawn`'s character, once a graph drives its control rotation with it.
@@ -1093,6 +1150,15 @@ mod tests {
             character.control_yaw, 4.0,
             "a unit turns the view by the rate: -1 degree, plus 5"
         );
+    }
+
+    #[test]
+    fn a_passage_turns_the_view_by_its_yaw() {
+        let left = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        assert!((turned_yaw(10.0, left) - 100.0).abs() < 0.01);
+        // Out of a portal in the floor, what was ahead is straight up.
+        let up = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        assert_eq!(turned_yaw(0.0, up), 0.0);
     }
 
     #[test]
