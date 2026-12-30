@@ -1072,7 +1072,10 @@ mod tests {
             control_pitch: 30.0,
             ..CharacterComponent::default()
         };
-        near(character.get_control_rotation().to_array(), [30.0, 90.0, 0.0]);
+        near(
+            character.get_control_rotation().to_array(),
+            [30.0, 90.0, 0.0],
+        );
         near(character.get_forward_vector().to_array(), [-1.0, 0.0, 0.0]);
         near(character.get_right_vector().to_array(), [0.0, 0.0, -1.0]);
         let (sin, cos) = 30f32.to_radians().sin_cos();
