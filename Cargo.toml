@@ -26,6 +26,9 @@ pulsar_world_registry = { workspace = true }
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
 # Its controller, driven every frame.
 physics_api = { workspace = true }
+# It hears that it went through a portal, and turns with it.
+pulsar_solids = { workspace = true }
+pulsar_events = { workspace = true }
 # The engine's camera, which looks where the character does.
 helio_component = { workspace = true }
 glam = { workspace = true }
