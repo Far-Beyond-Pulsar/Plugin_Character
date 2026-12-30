@@ -38,7 +38,7 @@ use physics_api::character::CharacterController;
 use pulsar_scenedb::{component_id, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::attachments::{self, ComponentOwner};
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
-use pulsar_world_registry::pulsar_scene_model::motion::{Course, Mirrored, Stance};
+use pulsar_world_registry::pulsar_scene_model::motion::{Course, Drawn, Mirrored, Stance};
 use pulsar_world_registry::pulsar_scene_model::piloted::{self, speed_toward, Ask, Held, Piloted};
 use pulsar_world_registry::systems::COMPONENTS;
 use pulsar_world_registry::{Presentation, System, SystemContext};
@@ -595,6 +595,16 @@ fn drive(ctx: &mut SystemContext<'_>) {
             continue;
         }
         let piloted = world.get::<Piloted>(step.owner).is_some();
+        // What moves it over the network takes its animation's motion too.
+        match (piloted, world.get::<Drawn>(step.owner).is_some()) {
+            (true, false) => {
+                world.insert(step.owner, Drawn::default());
+            }
+            (false, true) => {
+                world.remove::<Drawn>(step.owner);
+            }
+            _ => {}
+        }
         let played = piloted
             .then(|| follow(world, &step, controller, seconds))
             .flatten();
@@ -721,10 +731,11 @@ fn follow(
     if piloted.is_ahead() {
         return None;
     }
-    for (number, ask) in piloted.next_asks(seconds, Ask::default()) {
-        piloted.step(piloted_step(step, standing, number, ask));
-    }
-    Some(piloted.played())
+    let asks = piloted.next_asks(seconds, Ask::default());
+    let played = piloted.played();
+    drop(piloted);
+    take_steps(world, step, standing, asks);
+    Some(played)
 }
 
 /// On the player's machine: asks for what `step` does, and has the controller
@@ -744,10 +755,29 @@ fn ask(world: &mut World, step: &Step, controller: Controller, jump: bool, secon
     let ask = Ask::new(step.direction, yaw, pitch, held);
     let asks = piloted.next_asks(seconds, ask);
     let due = !asks.is_empty();
-    for (number, ask) in asks {
-        piloted.step(piloted_step(step, standing, number, ask));
-    }
+    drop(piloted);
+    take_steps(world, step, standing, asks);
     due
+}
+
+/// Make steps of `asks`, sharing out among them how far the animation has
+/// taken the character since the last ones.
+fn take_steps(world: &mut World, step: &Step, standing: f32, asks: Vec<(u32, Ask)>) {
+    if asks.is_empty() {
+        return;
+    }
+    let drawn = world
+        .get_mut::<Drawn>(step.owner)
+        .map_or(Vec3::ZERO, |mut drawn| drawn.take());
+    let drawn = (step.stance.inverse() * drawn) / asks.len() as f32;
+    if let Some(mut piloted) = world.get_mut::<Piloted>(step.owner) {
+        for (number, ask) in asks {
+            piloted.step(piloted::Step {
+                drawn: drawn.to_array(),
+                ..piloted_step(step, standing, number, ask)
+            });
+        }
+    }
 }
 
 /// What both machines make of the same ask.
@@ -774,6 +804,7 @@ fn piloted_step(step: &Step, standing: f32, number: u32, ask: Ask) -> piloted::S
             step.swim_speed,
         ),
         standing_height: standing,
+        drawn: [0.0; 3],
     }
 }
 
