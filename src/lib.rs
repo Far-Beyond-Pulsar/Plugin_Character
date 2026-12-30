@@ -37,9 +37,12 @@ use helio_component::components::CameraComponent;
 use physics_api::character::CharacterController;
 use pulsar_scenedb::{component_id, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::attachments::{self, ComponentOwner};
-use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
+use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::{
+    local_for_entity, world_transform_of,
+};
 use pulsar_world_registry::pulsar_scene_model::motion::{Course, Mirrored, Stance};
 use pulsar_world_registry::pulsar_scene_model::piloted::{self, speed_toward, Ask, Held, Piloted};
+use pulsar_world_registry::pulsar_scene_model::{SceneWorldExt, TransformValue};
 use pulsar_world_registry::systems::COMPONENTS;
 use pulsar_world_registry::{Presentation, System, SystemContext};
 
@@ -800,16 +803,16 @@ fn angles(rotation: Quat) -> [f32; 3] {
 
 /// The body's own rotation: it follows the control rotation on the axes that
 /// ask, and turns toward its movement otherwise. Where it does not stand level
-/// it stands as its controller does.
+/// it stands as its controller does. All of that is said in the world, whatever
+/// its object is under.
 fn turn_body(world: &mut World, step: &Step, seconds: f32) {
     // Read first and write only a change: a write marks the transform
     // moved, and the physics step would take the body's position from it.
-    let current = world
-        .get::<Transform>(step.owner)
-        .map(|t| t.load().rotation);
-    let Some(current) = current else {
+    let Some(shown) = world_transform_of(world, step.owner) else {
         return;
     };
+    let current = shown.rotation;
+    let is_under = world.parent_of(step.owner).is_some();
     let level = [step.stance, step.stood] == [Quat::IDENTITY; 2];
     let [mut pitch, mut yaw, mut roll] = if level {
         current
@@ -831,7 +834,13 @@ fn turn_body(world: &mut World, step: &Step, seconds: f32) {
     }
     let stands = [pitch, yaw, roll];
     let (stands, changed) = if level {
-        (stands, stands != current)
+        // Seen from the world, what an object is under rounds it.
+        let changed = if is_under {
+            turned(stands).angle_between(turned(current)) > LEAST_TURN
+        } else {
+            stands != current
+        };
+        (stands, changed)
     } else {
         let stands = step.stance * turned(stands);
         // The same turn has more than one set of angles.
@@ -839,8 +848,13 @@ fn turn_body(world: &mut World, step: &Step, seconds: f32) {
         (angles(stands), changed)
     };
     if changed {
+        let shown = TransformValue {
+            rotation: stands,
+            ..shown
+        };
+        let rotation = local_for_entity(world, step.owner, shown).rotation;
         if let Some(mut transform) = world.get_mut::<Transform>(step.owner) {
-            transform.get_mut().rotation = stands;
+            transform.get_mut().rotation = rotation;
         }
     }
 }
