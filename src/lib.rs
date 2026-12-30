@@ -38,7 +38,7 @@ use physics_api::character::CharacterController;
 use pulsar_scenedb::{component_id, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::attachments::{self, ComponentOwner};
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
-use pulsar_world_registry::pulsar_scene_model::motion::{Course, Mirrored, Stance};
+use pulsar_world_registry::pulsar_scene_model::motion::{Course, Mirrored, Posture, Stance};
 use pulsar_world_registry::pulsar_scene_model::piloted::{self, speed_toward, Ask, Held, Piloted};
 use pulsar_world_registry::systems::COMPONENTS;
 use pulsar_world_registry::{Presentation, System, SystemContext};
@@ -315,6 +315,39 @@ impl CharacterComponent {
             self.control_yaw = wrap_degrees(self.control_yaw + turn.yaw_degrees);
             self.control_pitch = turn.pitched(self.control_pitch);
         }
+    }
+
+    /// The control rotation, degrees: x pitch (positive looks up), y yaw
+    /// (positive turns left), z roll, as an object's rotation is.
+    #[reflect_method(side_effect_free, category = "Control Rotation")]
+    fn get_control_rotation(&self) -> Vec3 {
+        Vec3::new(self.control_pitch, self.control_yaw, self.control_roll)
+    }
+
+    /// The way it walks forward, 1 long, in the world: where the control
+    /// rotation looks, held to the ground it stands on.
+    #[reflect_method(side_effect_free, category = "Control Rotation")]
+    fn get_forward_vector(&self) -> Vec3 {
+        self.stance * Vec3::from(movement_direction(self.control_yaw, [0.0, 1.0]))
+    }
+
+    /// The way it walks to the right, 1 long, in the world.
+    #[reflect_method(side_effect_free, category = "Control Rotation")]
+    fn get_right_vector(&self) -> Vec3 {
+        self.stance * Vec3::from(movement_direction(self.control_yaw, [1.0, 0.0]))
+    }
+
+    /// The way it looks, 1 long, in the world: the forward vector tilted by the
+    /// control pitch. This is what to aim or trace along.
+    #[reflect_method(side_effect_free, category = "Control Rotation")]
+    fn get_view_vector(&self) -> Vec3 {
+        let look = Quat::from_euler(
+            EulerRot::YXZ,
+            self.control_yaw.to_radians(),
+            self.control_pitch.to_radians(),
+            0.0,
+        );
+        self.stance * (look * Vec3::NEG_Z)
     }
 
     /// Walk toward a direction of the world (x east, y up, z south) by `scale`:
@@ -656,6 +689,7 @@ fn drive(ctx: &mut SystemContext<'_>) {
         let Controller { of, at } = controller;
         of.desired_velocity.set(world, at, desired.to_array());
         say_course(world, &step, speed);
+        say_posture(world, step.owner, controller, crouched, swimming);
         let jump = step.jump.filter(|_| !crouched);
         let jumps = jump.filter(|_| swimming || controller.is_grounded(world));
         let mut heard = jump.is_none() || jumps.is_some();
@@ -685,7 +719,8 @@ fn show(
     let mut swimming = false;
     if let Some(controller) = controller {
         swimming = controller.swims(world);
-        crouch(world, &step, controller, seconds);
+        let crouched = crouch(world, &step, controller, seconds);
+        say_posture(world, step.owner, controller, crouched, swimming);
     }
     // What it stands in may carry it (the inside of a ship): it does not walk that.
     let [x, _, z] = (step.stance.inverse() * Vec3::from(mirrored.own_velocity())).into();
@@ -869,6 +904,22 @@ fn aim_camera(world: &mut World, step: &Step) {
     }
 }
 
+/// Tells whoever wants to know (its animation) how the character holds itself.
+fn say_posture(
+    world: &mut World,
+    owner: Entity,
+    controller: Controller,
+    crouching: bool,
+    swimming: bool,
+) {
+    Posture {
+        crouching,
+        swimming,
+        falling: !swimming && !controller.is_grounded(world),
+    }
+    .say(world, owner);
+}
+
 /// Tells whoever wants to know (its animation) where the character goes: on in
 /// the direction it is asked to walk, for as long as it is.
 fn say_course(world: &mut World, step: &Step, speed: f32) {
@@ -1012,6 +1063,20 @@ mod tests {
     #[test]
     fn the_character_api_resolves() {
         assert!(character_api::Character::resolve().is_some());
+    }
+
+    #[test]
+    fn the_direction_vectors_follow_the_control_rotation() {
+        let character = CharacterComponent {
+            control_yaw: 90.0,
+            control_pitch: 30.0,
+            ..CharacterComponent::default()
+        };
+        near(character.get_control_rotation().to_array(), [30.0, 90.0, 0.0]);
+        near(character.get_forward_vector().to_array(), [-1.0, 0.0, 0.0]);
+        near(character.get_right_vector().to_array(), [0.0, 0.0, -1.0]);
+        let (sin, cos) = 30f32.to_radians().sin_cos();
+        near(character.get_view_vector().to_array(), [-cos, sin, 0.0]);
     }
 
     /// The frame's late look and the tick's `add_look` are one rule: the view the
