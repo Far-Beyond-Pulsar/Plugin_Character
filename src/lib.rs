@@ -322,6 +322,17 @@ impl CharacterComponent {
         }
     }
 
+    /// Set how fast the look input turns the view, in degrees for one unit of the
+    /// look action's value, and whether pushing up looks down. For a game's look
+    /// sensitivity and invert settings. A speed that is not over 0 changes nothing.
+    #[reflect_method(category = "Control Rotation")]
+    fn set_look_speed(&mut self, degrees: f32, invert_y: bool) {
+        if degrees.is_finite() && degrees > 0.0 {
+            // Negative yaw: moving the mouse right turns right.
+            self.look_degrees_per_unit = [-degrees, if invert_y { -degrees } else { degrees }];
+        }
+    }
+
     /// The control rotation, degrees: x pitch (positive looks up), y yaw
     /// (positive turns left), z roll, as an object's rotation is.
     #[reflect_method(side_effect_free, category = "Control Rotation")]
@@ -1152,6 +1163,20 @@ mod tests {
 
     /// What other plugins use of a character is there, with the types they were
     /// told.
+    #[test]
+    fn the_look_speed_and_invert_setting_turn_the_view() {
+        let mut character = CharacterComponent::default();
+        character.set_look_speed(2.0, false);
+        character.add_look(1.0, 1.0);
+        assert_eq!((character.control_yaw, character.control_pitch), (-2.0, 2.0));
+        character.set_look_speed(1.0, true);
+        character.add_look(0.0, 3.0);
+        assert_eq!(character.control_pitch, -1.0);
+        character.set_look_speed(f32::NAN, false);
+        character.set_look_speed(0.0, false);
+        assert_eq!(character.look_degrees_per_unit, [-1.0, -1.0]);
+    }
+
     #[test]
     fn the_character_api_resolves() {
         assert!(character_api::Character::resolve().is_some());
