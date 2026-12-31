@@ -688,16 +688,6 @@ fn drive(ctx: &mut SystemContext<'_>) {
             continue;
         }
         let piloted = world.get::<Piloted>(step.owner).is_some();
-        // What moves it over the network takes its animation's motion too.
-        match (piloted, world.get::<Drawn>(step.owner).is_some()) {
-            (true, false) => {
-                world.insert(step.owner, Drawn::default());
-            }
-            (false, true) => {
-                world.remove::<Drawn>(step.owner);
-            }
-            _ => {}
-        }
         let played = piloted
             .then(|| follow(world, &step, controller, seconds))
             .flatten();
