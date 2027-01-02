@@ -1,13 +1,33 @@
-# Plugin_Character
+# Character
 
-A character as one component: a facade over a skeletal mesh, its animator, a character controller and the player's input, with the movement system that drives them.
+Put a walking, jumping, crouching and swimming character in a level as one object. It brings together a skeletal mesh, its animation, a character controller and the player's input.
+
+## Getting started
+
+Open the **Create** menu of the level editor and choose **Character**.
+
+A script drives it through `CharacterComponent`: which way to move, jumping, crouching and sprinting.
+
+## What you need
+
+Pulsar. The plugin comes with the engine and is on by default, so there is nothing to install. A project can turn it off in its `Pulsar.toml`:
+
+```toml
+[plugins]
+"pulsar.character" = false
+```
+
+- The Meshes, Animation and Physics plugins, which also come with Pulsar. If one is off, this plugin is off too.
+- The Input plugin, if a player is to control the character.
+
+## For developers
 
 `pulsar.character` ("Character") is a plugin of
 [Pulsar-Native](https://github.com/Far-Beyond-Pulsar/Pulsar-Native), the engine and editor that renders with
 [Helio](https://github.com/Far-Beyond-Pulsar/Helio). Pulsar-Native vendors this repository as a git submodule
 at `plugins/vendor/character`.
 
-## What it owns
+### What it owns
 
 Every object kind is a plugin. A plugin owns its SceneDB components (their
 data and scriptable methods; the editor calls the same methods scripts do),
@@ -77,7 +97,7 @@ member components stay live under their own plugins.
 - **Provides**: `pulsar.character.classes` (`CharacterComponent`) and
   `pulsar.character.api` (`character_api`).
 
-## Building and testing
+### Building and testing
 
 Like [Plugin_Physics](https://github.com/Far-Beyond-Pulsar/Plugin_Physics), this plugin's crate is a member
 of Pulsar-Native's workspace. Its dependencies are `workspace = true`, so it
@@ -101,7 +121,7 @@ merge here, re-pin `plugins/vendor/character` in Pulsar-Native to this
 repository's `main`, then merge the Pulsar-Native PR (Pulsar-Native's
 `.agents/CRATES.md`, "Submodule pins").
 
-## Architecture
+### Architecture
 
 - [Every object kind is a plugin](https://github.com/Far-Beyond-Pulsar/Helio/blob/main/docs/architecture/plugin-migration.md): the
   rule, the plugin table and the "As built" notes of each phase.
@@ -114,6 +134,6 @@ repository's `main`, then merge the Pulsar-Native PR (Pulsar-Native's
 The plugin was written in Pulsar-Native's p22 batch (Pulsar-Native#1608
 phase 5) and moved here before that batch merged.
 
-## License
+### License
 
-MIT (`LICENSE`).
+MPL-2.0 (`LICENSE`).
