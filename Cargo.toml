@@ -5,6 +5,10 @@ edition = "2021"
 publish = false
 description = "pulsar.character: a character as one component (a facade) over a skeletal mesh, its animator, a character controller and the player's input, with its movement system"
 
+[package.metadata.cargo-shear]
+# Named only by what the macros expand to.
+ignored = ["pulsar_reflection", "serde", "serde_json", "tracing"]
+
 [features]
 # The plugin as a library of its own, loaded by the editor from plugins/editor:
 # cargo build -p <this package> --release --features dll
